@@ -1,0 +1,25 @@
+# Local IDE state
+/.clangd
+/.vscode/launch.json
+/.eide/log/
+/.eide/*.ctx.json
+/.cmsis/
+/.pack/
+
+# Build outputs
+/build/
+/bin/
+/obj/
+/out/
+/MDK-ARM/remote_control/
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.map
+*.lnp
+*.htm
+*.dep
+*.lst
+*.log
