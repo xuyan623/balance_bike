@@ -15,14 +15,14 @@ extern SPI_HandleTypeDef ST7789_SPI_PORT;
 //#define CFG_NO_CS
 
 /* Pin connection*/
-#define ST7789_RST_PORT GPIOA
-#define ST7789_RST_PIN  GPIO_PIN_2
-#define ST7789_DC_PORT  GPIOA
-#define ST7789_DC_PIN   GPIO_PIN_3
+#define ST7789_RST_PORT LCD_RST_GPIO_Port
+#define ST7789_RST_PIN  LCD_RST_Pin
+#define ST7789_DC_PORT  LCD_DC_GPIO_Port
+#define ST7789_DC_PIN   LCD_DC_Pin
 
 #ifndef CFG_NO_CS
-#define ST7789_CS_PORT  GPIOA
-#define ST7789_CS_PIN   GPIO_PIN_4
+#define ST7789_CS_PORT  LCD_CS_GPIO_Port
+#define ST7789_CS_PIN   LCD_CS_Pin
 #endif
 
 /* If u need Backlight control, uncomment below */
@@ -41,12 +41,12 @@ extern SPI_HandleTypeDef ST7789_SPI_PORT;
 //#define USING_135X240
 //#define USING_240X240
 //#define USING_170X320
-#define USING_230X320
+#define USING_240X320
 
 /* Choose a display rotation you want to use: (0-3) */
-//#define ST7789_ROTATION 0
+#define ST7789_ROTATION 0
 //#define ST7789_ROTATION 1
-#define ST7789_ROTATION 2				//  use Normally on 240x240
+//#define ST7789_ROTATION 2				//  use Normally on 240x240
 //#define ST7789_ROTATION 3
 
 #ifdef USING_135X240
@@ -134,10 +134,10 @@ extern SPI_HandleTypeDef ST7789_SPI_PORT;
 
 #endif
 
-#ifdef USING_230X320
+#ifdef USING_240X320
 
     #if ST7789_ROTATION == 0
-        #define ST7789_WIDTH 230
+        #define ST7789_WIDTH 240
         #define ST7789_HEIGHT 320
         #define X_SHIFT 0
         #define Y_SHIFT 0
@@ -145,7 +145,21 @@ extern SPI_HandleTypeDef ST7789_SPI_PORT;
 
     #if ST7789_ROTATION == 1
         #define ST7789_WIDTH 320
-        #define ST7789_HEIGHT 230
+        #define ST7789_HEIGHT 240
+        #define X_SHIFT 0
+        #define Y_SHIFT 0
+    #endif
+
+    #if ST7789_ROTATION == 2
+        #define ST7789_WIDTH 240
+        #define ST7789_HEIGHT 320
+        #define X_SHIFT 0
+        #define Y_SHIFT 0
+    #endif
+
+    #if ST7789_ROTATION == 3
+        #define ST7789_WIDTH 240
+        #define ST7789_HEIGHT 320
         #define X_SHIFT 0
         #define Y_SHIFT 0
     #endif

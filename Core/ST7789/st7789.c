@@ -9,7 +9,7 @@ uint16_t DMA_MIN_SIZE = 16;
  * Then you can specify the framebuffer size to the full resolution below.
  */
  #define HOR_LEN 	5	//	Also mind the resolution of your screen!
-uint16_t disp_buf[ST7789_WIDTH * HOR_LEN];
+uint8_t disp_buf[ST7789_WIDTH * HOR_LEN * 2];
 #endif
 
 /**
@@ -203,9 +203,14 @@ void ST7789_Fill_Color(uint16_t color)
 	ST7789_Select();
 
 	#ifdef USE_DMA
+		uint8_t color_hi = color >> 8;
+		uint8_t color_lo = color & 0xFF;
 		for (i = 0; i < ST7789_HEIGHT / HOR_LEN; i++)
 		{
-			memset(disp_buf, color, sizeof(disp_buf));
+			for (uint16_t j = 0; j < sizeof(disp_buf); j += 2) {
+				disp_buf[j] = color_hi;
+				disp_buf[j + 1] = color_lo;
+			}
 			ST7789_WriteData(disp_buf, sizeof(disp_buf));
 		}
 	#else
@@ -227,8 +232,8 @@ void ST7789_Fill_Color(uint16_t color)
  */
 void ST7789_DrawPixel(uint16_t x, uint16_t y, uint16_t color)
 {
-	if ((x < 0) || (x >= ST7789_WIDTH) ||
-		 (y < 0) || (y >= ST7789_HEIGHT))	return;
+	if ((x >= ST7789_WIDTH) ||
+		 (y >= ST7789_HEIGHT))	return;
 	
 	ST7789_SetAddressWindow(x, y, x, y);
 	uint8_t data[] = {color >> 8, color & 0xFF};
@@ -246,8 +251,9 @@ void ST7789_DrawPixel(uint16_t x, uint16_t y, uint16_t color)
  */
 void ST7789_Fill(uint16_t xSta, uint16_t ySta, uint16_t xEnd, uint16_t yEnd, uint16_t color)
 {
-	if ((xEnd < 0) || (xEnd >= ST7789_WIDTH) ||
-		 (yEnd < 0) || (yEnd >= ST7789_HEIGHT))	return;
+	if ((xSta >= ST7789_WIDTH) || (ySta >= ST7789_HEIGHT) ||
+		(xEnd >= ST7789_WIDTH) || (yEnd >= ST7789_HEIGHT) ||
+		(xSta > xEnd) || (ySta > yEnd))	return;
 	ST7789_Select();
 	uint16_t i, j;
 	ST7789_SetAddressWindow(xSta, ySta, xEnd, yEnd);

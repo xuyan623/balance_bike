@@ -22,6 +22,7 @@ virtualFolder:
               files:
                 - path: Core/Src/main.c
                 - path: Core/Src/gpio.c
+                - path: Core/Src/adc.c
                 - path: Core/Src/dma.c
                 - path: Core/Src/spi.c
                 - path: Core/Src/stm32f1xx_it.c
@@ -33,7 +34,8 @@ virtualFolder:
         - name: STM32F1xx_HAL_Driver
           files:
             - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_gpio_ex.c
-            - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_spi.c
+            - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_adc.c
+            - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_adc_ex.c
             - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal.c
             - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_rcc.c
             - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_rcc_ex.c
@@ -44,6 +46,7 @@ virtualFolder:
             - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_flash.c
             - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_flash_ex.c
             - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_exti.c
+            - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_spi.c
           folders: []
         - name: CMSIS
           files:
@@ -53,6 +56,10 @@ virtualFolder:
       files:
         - path: Core/ST7789/fonts.c
         - path: Core/ST7789/st7789.c
+      folders: []
+    - name: Joystick
+      files:
+        - path: Core/Joystick/Joystick.c
       folders: []
     - name: ::CMSIS
       files: []
@@ -67,14 +74,15 @@ targets:
       defineList:
         - USE_HAL_DRIVER
         - STM32F103xB
-        - STM32F10X_MD
       incList:
+        - .
         - Core/Inc
         - Drivers/STM32F1xx_HAL_Driver/Inc
         - Drivers/STM32F1xx_HAL_Driver/Inc/Legacy
         - Drivers/CMSIS/Device/ST/STM32F1xx/Include
         - Drivers/CMSIS/Include
         - Core/ST7789
+        - Core/Joystick
         - .cmsis/include
         - MDK-ARM/RTE/_remote_control
       libList: []

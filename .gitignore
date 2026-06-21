@@ -5,6 +5,8 @@
 /.eide/*.ctx.json
 /.cmsis/
 /.pack/
+/stm32双轴摇杆模块/
+/MP3-TF-16P模块使用说明书/
 
 # Build outputs
 /build/
