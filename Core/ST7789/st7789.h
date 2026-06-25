@@ -262,6 +262,10 @@ extern SPI_HandleTypeDef ST7789_SPI_PORT;
 #define ABS(x) ((x) > 0 ? (x) : -(x))
 
 /* Basic functions. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void ST7789_Init(void);
 void ST7789_SetRotation(uint8_t m);
 void ST7789_Fill_Color(uint16_t color);
@@ -291,6 +295,10 @@ void ST7789_TearEffect(uint8_t tear);
 
 /* Simple test function. */
 void ST7789_Test(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #ifndef ST7789_ROTATION
     #error You should at least choose a display rotation!

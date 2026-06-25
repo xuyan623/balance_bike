@@ -2,21 +2,22 @@
 #define JOYSTICK_H
 
 #include "stm32f1xx_hal.h"
+#include <stdint.h>
 
 #define JOYSTICK_CREATE(hadc_handle, adc_buffer_ptr, adc_buffer_length_value, x_index_value, y_index_value, button_port_ptr, button_pin_value, button_pressed_level_value, deadzone_value) \
         {                                                       \
-            .config = {                                         \
-                .hadc = hadc_handle,                            \
-                .adc_buffer = adc_buffer_ptr,                   \
-                .adc_buffer_length = adc_buffer_length_value,   \
-                .x_index = x_index_value,                       \
-                .y_index = y_index_value,                       \
-                .button_port = button_port_ptr,                 \
-                .button_pin = button_pin_value,                 \
-                .button_pressed_level = button_pressed_level_value, \
-                .deadzone = deadzone_value,                     \
+            {                                                   \
+                hadc_handle,                                    \
+                adc_buffer_ptr,                                 \
+                adc_buffer_length_value,                        \
+                x_index_value,                                  \
+                y_index_value,                                  \
+                button_port_ptr,                                \
+                button_pin_value,                               \
+                button_pressed_level_value,                     \
+                deadzone_value,                                 \
             },                                                  \
-            .state = {0},                                       \
+            {0},                                                \
         }                                                       \
 
 typedef struct {
@@ -44,9 +45,17 @@ typedef struct {
     JoystickState_t state;
 } Joystick_t;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 HAL_StatusTypeDef Joystick_Init(Joystick_t *joy);
 HAL_StatusTypeDef Joystick_Calibrate(Joystick_t *joy);
 HAL_StatusTypeDef Joystick_Update(Joystick_t *joy);
 const JoystickState_t *Joystick_GetState(const Joystick_t *joy);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
