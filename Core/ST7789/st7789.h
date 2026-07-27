@@ -10,6 +10,7 @@ extern SPI_HandleTypeDef ST7789_SPI_PORT;
 
 /* choose whether use DMA or not */
 #define USE_DMA
+#define ST7789_TEXT_MAX 48U
 
 /* If u need CS control, comment below*/
 //#define CFG_NO_CS
@@ -43,10 +44,12 @@ extern SPI_HandleTypeDef ST7789_SPI_PORT;
 //#define USING_170X320
 #define USING_240X320
 
-/* Choose a display rotation you want to use: (0-3) */
-#define ST7789_ROTATION 0
+/* Choose a display rotation you want to use: (0-3).
+ * Rotation 2 keeps the 240x320 portrait layout and turns the panel 180 degrees.
+ */
+//#define ST7789_ROTATION 0
 //#define ST7789_ROTATION 1
-//#define ST7789_ROTATION 2				//  use Normally on 240x240
+#define ST7789_ROTATION 2
 //#define ST7789_ROTATION 3
 
 #ifdef USING_135X240
@@ -283,6 +286,30 @@ void ST7789_InvertColors(uint8_t invert);
 /* Text functions. */
 void ST7789_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_t color, uint16_t bgcolor);
 void ST7789_WriteString(uint16_t x, uint16_t y, const char *str, FontDef font, uint16_t color, uint16_t bgcolor);
+
+/* Non-blocking main-loop rendering. Jobs and transfer buffers are driver-owned. */
+HAL_StatusTypeDef ST7789_QueueFillColor(uint16_t color);
+HAL_StatusTypeDef ST7789_QueueString(uint16_t x,
+                                    uint16_t y,
+                                    const char *str,
+                                    FontDef font,
+                                    uint16_t color,
+                                    uint16_t bgcolor);
+/**
+ * Queue one single-line text field. The driver clips the string to width,
+ * fills the unused field pixels with bgcolor, suppresses unchanged fields,
+ * and coalesces pending updates for the same position.
+ */
+HAL_StatusTypeDef ST7789_QueueTextArea(uint16_t x,
+                                      uint16_t y,
+                                      uint16_t width,
+                                      const char *str,
+                                      FontDef font,
+                                      uint16_t color,
+                                      uint16_t bgcolor);
+void ST7789_Process(void);
+uint8_t ST7789_IsBusy(void);
+HAL_StatusTypeDef ST7789_Flush(uint32_t timeout_ms);
 
 /* Extented Graphical functions. */
 void ST7789_DrawFilledRectangle(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color);

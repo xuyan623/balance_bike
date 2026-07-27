@@ -1,9 +1,5 @@
 #include "Joystick.h"
 
-static uint16_t joystick_center_x;
-static uint16_t joystick_center_y;
-static uint8_t joystick_is_calibrated;
-
 static int16_t Joystick_ApplyDeadzone(int16_t value, uint16_t deadzone)
 {
     if ((value > -(int16_t)deadzone) && (value < (int16_t)deadzone))
@@ -14,10 +10,19 @@ static int16_t Joystick_ApplyDeadzone(int16_t value, uint16_t deadzone)
     return value;
 }
 
-HAL_StatusTypeDef Joystick_Init(Joystick_t *joy)
+static HAL_StatusTypeDef Joystick_Validate(const Joystick_t *joy)
 {
-    if ((joy == NULL) ||
-        (joy->config.hadc == NULL) ||
+    if (joy == NULL)
+    {
+        return HAL_ERROR;
+    }
+
+    if (joy->config.read_raw != NULL)
+    {
+        return HAL_OK;
+    }
+
+    if ((joy->config.hadc == NULL) ||
         (joy->config.adc_buffer == NULL) ||
         (joy->config.adc_buffer_length < 2U) ||
         (joy->config.x_index >= joy->config.adc_buffer_length) ||
@@ -27,11 +32,56 @@ HAL_StatusTypeDef Joystick_Init(Joystick_t *joy)
         return HAL_ERROR;
     }
 
+    return HAL_OK;
+}
+
+static HAL_StatusTypeDef Joystick_ReadRaw(Joystick_t *joy, uint16_t *raw_x, uint16_t *raw_y)
+{
+    if ((joy == NULL) || (raw_x == NULL) || (raw_y == NULL))
+    {
+        return HAL_ERROR;
+    }
+
+    if (joy->config.read_raw != NULL)
+    {
+        return joy->config.read_raw(joy->config.read_context, raw_x, raw_y);
+    }
+
+    *raw_x = joy->config.adc_buffer[joy->config.x_index];
+    *raw_y = joy->config.adc_buffer[joy->config.y_index];
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef Joystick_Init(Joystick_t *joy)
+{
+    if (Joystick_Validate(joy) != HAL_OK)
+    {
+        return HAL_ERROR;
+    }
+
     joy->state.raw_x = 0U;
     joy->state.raw_y = 0U;
+    joy->state.center_x = 0U;
+    joy->state.center_y = 0U;
     joy->state.x = 0;
     joy->state.y = 0;
     joy->state.pressed = 0U;
+    joy->state.is_calibrated = 0U;
+
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef Joystick_StartAdcDma(Joystick_t *joy)
+{
+    if (Joystick_Validate(joy) != HAL_OK)
+    {
+        return HAL_ERROR;
+    }
+
+    if (joy->config.read_raw != NULL)
+    {
+        return HAL_OK;
+    }
 
     if (HAL_ADCEx_Calibration_Start(joy->config.hadc) != HAL_OK)
     {
@@ -45,54 +95,65 @@ HAL_StatusTypeDef Joystick_Init(Joystick_t *joy)
         return HAL_ERROR;
     }
 
-    joystick_center_x = 0U;
-    joystick_center_y = 0U;
-    joystick_is_calibrated = 0U;
+    /* Circular DMA continuously refreshes the two samples. The application
+     * consumes the memory directly, so half/full callbacks would only create
+     * a conversion-rate interrupt storm. Keep the transfer-error interrupt.
+     */
+    __HAL_DMA_DISABLE_IT(joy->config.hadc->DMA_Handle, DMA_IT_HT | DMA_IT_TC);
+
     return HAL_OK;
 }
 
 HAL_StatusTypeDef Joystick_Calibrate(Joystick_t *joy)
 {
-    if ((joy == NULL) ||
-        (joy->config.adc_buffer == NULL) ||
-        (joy->config.adc_buffer_length < 2U) ||
-        (joy->config.x_index >= joy->config.adc_buffer_length) ||
-        (joy->config.y_index >= joy->config.adc_buffer_length))
+    uint16_t raw_x = 0U;
+    uint16_t raw_y = 0U;
+
+    if (Joystick_Validate(joy) != HAL_OK)
     {
         return HAL_ERROR;
     }
 
-    joystick_center_x = joy->config.adc_buffer[joy->config.x_index];
-    joystick_center_y = joy->config.adc_buffer[joy->config.y_index];
-    joy->state.raw_x = joystick_center_x;
-    joy->state.raw_y = joystick_center_y;
+    if (Joystick_ReadRaw(joy, &raw_x, &raw_y) != HAL_OK)
+    {
+        return HAL_ERROR;
+    }
+
+    joy->state.center_x = raw_x;
+    joy->state.center_y = raw_y;
+    joy->state.raw_x = joy->state.center_x;
+    joy->state.raw_y = joy->state.center_y;
     joy->state.x = 0;
     joy->state.y = 0;
     joy->state.pressed = 0U;
-    joystick_is_calibrated = 1U;
+    joy->state.is_calibrated = 1U;
 
     return HAL_OK;
 }
 
 HAL_StatusTypeDef Joystick_Update(Joystick_t *joy)
 {
-    if ((joy == NULL) ||
-        (joy->config.adc_buffer == NULL) ||
-        (joy->config.adc_buffer_length < 2U) ||
-        (joy->config.x_index >= joy->config.adc_buffer_length) ||
-        (joy->config.y_index >= joy->config.adc_buffer_length))
+    uint16_t raw_x = 0U;
+    uint16_t raw_y = 0U;
+
+    if (Joystick_Validate(joy) != HAL_OK)
     {
         return HAL_ERROR;
     }
 
-    joy->state.raw_x = joy->config.adc_buffer[joy->config.x_index];
-    joy->state.raw_y = joy->config.adc_buffer[joy->config.y_index];
-
-    if (joystick_is_calibrated != 0U)
+    if (Joystick_ReadRaw(joy, &raw_x, &raw_y) != HAL_OK)
     {
-        joy->state.x = Joystick_ApplyDeadzone((int16_t)joy->state.raw_x - (int16_t)joystick_center_x,
-                                              joy->config.deadzone);
-        joy->state.y = Joystick_ApplyDeadzone((int16_t)joy->state.raw_y - (int16_t)joystick_center_y,
+        return HAL_ERROR;
+    }
+
+    joy->state.raw_x = raw_x;
+    joy->state.raw_y = raw_y;
+
+    if (joy->state.is_calibrated != 0U)
+    {
+        joy->state.x = (int16_t)-Joystick_ApplyDeadzone((int16_t)joy->state.raw_x - (int16_t)joy->state.center_x,
+                                                        joy->config.deadzone);
+        joy->state.y = Joystick_ApplyDeadzone((int16_t)joy->state.raw_y - (int16_t)joy->state.center_y,
                                               joy->config.deadzone);
     }
     else

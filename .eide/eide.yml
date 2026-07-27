@@ -20,15 +20,18 @@ virtualFolder:
           folders:
             - name: Core
               files:
+                - path: Core/Src/app_cpp.cpp
                 - path: Core/Src/main.c
                 - path: Core/Src/gpio.c
                 - path: Core/Src/adc.c
+                - path: Core/Src/ads1115.c
                 - path: Core/Src/dma.c
+                - path: Core/Src/i2c.c
                 - path: Core/Src/spi.c
+                - path: Core/Src/tim.c
+                - path: Core/Src/usart.c
                 - path: Core/Src/stm32f1xx_it.c
                 - path: Core/Src/stm32f1xx_hal_msp.c
-                - path: Core/Src/app_cpp.cpp
-                - path: Core/Src/image_data.c
               folders: []
     - name: Drivers
       files: []
@@ -48,7 +51,11 @@ virtualFolder:
             - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_flash.c
             - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_flash_ex.c
             - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_exti.c
+            - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_i2c.c
             - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_spi.c
+            - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_tim.c
+            - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_tim_ex.c
+            - path: Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_uart.c
           folders: []
         - name: CMSIS
           files:
@@ -63,8 +70,52 @@ virtualFolder:
       files:
         - path: Core/Joystick/Joystick.c
       folders: []
+    - name: Encoder
+      files:
+        - path: Core/Encoder/EncoderEC11.c
+      folders: []
+    - name: MPU6050
+      files:
+        - path: Core/MPU6050/mpu6050.c
+        - path: Core/MPU6050/inv_mpu.c
+        - path: Core/MPU6050/inv_mpu_dmp_motion_driver.c
+      folders: []
+    - name: MiniMP3
+      files:
+        - path: Core/MiniMP3/MiniMP3.c
+        - path: Core/MiniMP3/MiniMP3_HAL.c
+      folders: []
     - name: ::CMSIS
       files: []
+      folders: []
+    - name: Lever
+      files:
+        - path: Core/Lever/Lever.c
+      folders: []
+    - name: Switch3Pos
+      files:
+        - path: Core/Switch3Pos/Switch3Pos.c
+      folders: []
+    - name: DBUS
+      files:
+        - path: Core/DBUS/DbusProtocol.c
+      folders: []
+    - name: UartPort
+      files:
+        - path: Core/UartPort/UartPort.c
+      folders: []
+    - name: DbgDisp
+      files:
+        - path: Core/DbgDisp/DbgDisp.c
+      folders: []
+    - name: Button
+      files:
+        - path: Core/Button/Button.c
+      folders: []
+    - name: Settings
+      files:
+        - path: Core/Settings/Settings.c
+        - path: Core/Settings/SettingsMenu.c
       folders: []
 dependenceList: []
 outDir: build
@@ -84,7 +135,17 @@ targets:
         - Drivers/CMSIS/Device/ST/STM32F1xx/Include
         - Drivers/CMSIS/Include
         - Core/ST7789
+        - Core/Button
+        - Core/MiniMP3
         - Core/Joystick
+        - Core/Encoder
+        - Core/Lever
+        - Core/Switch3Pos
+        - Core/DBUS
+        - Core/UartPort
+        - Core/DbgDisp
+        - Core/Settings
+        - Core/MPU6050
         - .cmsis/include
         - MDK-ARM/RTE/_remote_control
       libList: []
@@ -184,7 +245,7 @@ targets:
               isChecked: true
               isStartup: true
               mem:
-                size: "0x10000"
+                size: "0xF800"
                 startAddr: "0x8000000"
               tag: IROM
             - id: 2
@@ -205,6 +266,11 @@ targets:
         otherCmds: ""
         proType: 1
         speed: 8000
+      OpenOCD:
+        baseAddr: "0x08000000"
+        bin: ""
+        interface: cmsis-dap
+        target: stm32f1x
       STLink:
         address: "0x8000000"
         bin: ""
@@ -215,4 +281,4 @@ targets:
         resetMode: default
         runAfterProgram: true
         speed: 4000
-    uploader: STLink
+    uploader: OpenOCD

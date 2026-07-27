@@ -2,14 +2,69 @@
 
 #ifdef USE_DMA
 #include <string.h>
-uint16_t DMA_MIN_SIZE = 16;
-/* If you're using DMA, then u need a "framebuffer" to store datas to be displayed.
- * If your MCU don't have enough RAM, please avoid using DMA(or set 5 to 1).
- * And if your MCU have enough RAM(even larger than full-frame size),
- * Then you can specify the framebuffer size to the full resolution below.
+static const uint16_t DMA_MIN_SIZE = 16U;
+
+/* Nine scan rows let an 18-pixel status line complete in two DMA transfers.
+ * The buffer remains far smaller than a full frame and works for every
+ * supported panel width.
  */
- #define HOR_LEN 	5	//	Also mind the resolution of your screen!
-uint8_t disp_buf[ST7789_WIDTH * HOR_LEN * 2];
+#define ST7789_DMA_ROWS          9U
+#define ST7789_ASYNC_QUEUE_N     4U
+#define ST7789_TEXT_CACHE_N      16U
+
+static uint8_t disp_buf[ST7789_WIDTH * ST7789_DMA_ROWS * 2U];
+
+typedef enum
+{
+	ST7789_JOB_TEXT = 0,
+	ST7789_JOB_FILL = 1,
+} St7789JobType_t;
+
+typedef struct
+{
+	St7789JobType_t type;
+	uint16_t cursor_x;
+	uint16_t cursor_y;
+	uint16_t color;
+	uint16_t bgcolor;
+	uint8_t font_width;
+	uint8_t font_height;
+	const uint16_t *font_data;
+	uint16_t progress;
+	uint16_t width;
+	uint8_t text_length;
+	char text[ST7789_TEXT_MAX];
+} St7789Job_t;
+
+/** Last accepted text for one coordinate; used to suppress unchanged fields. */
+typedef struct
+{
+	uint8_t valid;
+	uint16_t x;
+	uint16_t y;
+	uint16_t width;
+	uint16_t color;
+	uint16_t bgcolor;
+	uint8_t font_width;
+	uint8_t font_height;
+	const uint16_t *font_data;
+	char text[ST7789_TEXT_MAX];
+} St7789TextCache_t;
+
+typedef struct
+{
+	St7789Job_t jobs[ST7789_ASYNC_QUEUE_N];
+	uint8_t head;
+	uint8_t count;
+	volatile uint8_t dma_active;
+	volatile uint8_t dma_done;
+	volatile uint8_t dma_error;
+	uint32_t error_count;
+	uint8_t cache_replace_index;
+	St7789TextCache_t text_cache[ST7789_TEXT_CACHE_N];
+} St7789AsyncState_t;
+
+static St7789AsyncState_t g_st7789_async;
 #endif
 
 /**
@@ -126,6 +181,497 @@ static void ST7789_SetAddressWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint1
 	ST7789_UnSelect();
 }
 
+#ifdef USE_DMA
+/** Remove the completed or failed job at the queue head. */
+static void ST7789_PopJob(void)
+{
+	if (g_st7789_async.count != 0U) {
+		g_st7789_async.head = (uint8_t)((g_st7789_async.head + 1U) % ST7789_ASYNC_QUEUE_N);
+		g_st7789_async.count--;
+	}
+}
+
+/** Launch one pixel payload; completion is reported by the HAL SPI callback. */
+static HAL_StatusTypeDef ST7789_StartDma(uint8_t *data, uint16_t size)
+{
+	HAL_StatusTypeDef status;
+
+	if ((data == NULL) || (size == 0U) || (g_st7789_async.dma_active != 0U)) {
+		return HAL_ERROR;
+	}
+
+	ST7789_Select();
+	ST7789_DC_Set();
+	g_st7789_async.dma_active = 1U;
+	status = HAL_SPI_Transmit_DMA(&ST7789_SPI_PORT, data, size);
+	if (status != HAL_OK) {
+		g_st7789_async.dma_active = 0U;
+		ST7789_UnSelect();
+	}
+	return status;
+}
+
+/** Invalidate retained text state after a full fill or an SPI failure. */
+static void ST7789_InvalidateTextCache(void)
+{
+	memset(g_st7789_async.text_cache, 0, sizeof(g_st7789_async.text_cache));
+	g_st7789_async.cache_replace_index = 0U;
+}
+
+/** A text field is identified by its origin and font, not by its old width. */
+static uint8_t ST7789_TextKeyMatches(uint16_t x,
+									uint16_t y,
+									uint8_t font_width,
+									uint8_t font_height,
+									const uint16_t *font_data,
+									uint16_t other_x,
+									uint16_t other_y,
+									uint8_t other_font_width,
+									uint8_t other_font_height,
+									const uint16_t *other_font_data)
+{
+	return ((x == other_x) &&
+			(y == other_y) &&
+			(font_width == other_font_width) &&
+			(font_height == other_font_height) &&
+			(font_data == other_font_data)) ? 1U : 0U;
+}
+
+/** Copy one clipped line and always terminate the retained string. */
+static uint8_t ST7789_CopyText(char *destination,
+								const char *source,
+								uint16_t max_chars)
+{
+	uint16_t length = 0U;
+	uint16_t limit = max_chars;
+
+	if (limit >= ST7789_TEXT_MAX) {
+		limit = ST7789_TEXT_MAX - 1U;
+	}
+	while ((length < limit) && (source[length] != '\0')) {
+		destination[length] = source[length];
+		length++;
+	}
+	destination[length] = '\0';
+	return (uint8_t)length;
+}
+
+/** Find retained desired state for one text coordinate. */
+static St7789TextCache_t *ST7789_FindTextCache(uint16_t x,
+												uint16_t y,
+												FontDef font)
+{
+	uint8_t index;
+
+	for (index = 0U; index < ST7789_TEXT_CACHE_N; index++) {
+		St7789TextCache_t *cache = &g_st7789_async.text_cache[index];
+		if ((cache->valid != 0U) &&
+			(ST7789_TextKeyMatches(x,
+								 y,
+								 font.width,
+								 font.height,
+								 font.data,
+								 cache->x,
+								 cache->y,
+								 cache->font_width,
+								 cache->font_height,
+								 cache->font_data) != 0U)) {
+			return cache;
+		}
+	}
+	return NULL;
+}
+
+/** Store the latest accepted field so unchanged calls consume no SPI time. */
+static void ST7789_UpdateTextCache(uint16_t x,
+									uint16_t y,
+									uint16_t width,
+									const char *text,
+									FontDef font,
+									uint16_t color,
+									uint16_t bgcolor)
+{
+	St7789TextCache_t *cache = ST7789_FindTextCache(x, y, font);
+	uint8_t index;
+
+	if (cache == NULL) {
+		for (index = 0U; index < ST7789_TEXT_CACHE_N; index++) {
+			if (g_st7789_async.text_cache[index].valid == 0U) {
+				cache = &g_st7789_async.text_cache[index];
+				break;
+			}
+		}
+	}
+	if (cache == NULL) {
+		cache = &g_st7789_async.text_cache[g_st7789_async.cache_replace_index];
+		g_st7789_async.cache_replace_index =
+			(uint8_t)((g_st7789_async.cache_replace_index + 1U) % ST7789_TEXT_CACHE_N);
+	}
+
+	memset(cache, 0, sizeof(*cache));
+	cache->valid = 1U;
+	cache->x = x;
+	cache->y = y;
+	cache->width = width;
+	cache->color = color;
+	cache->bgcolor = bgcolor;
+	cache->font_width = font.width;
+	cache->font_height = font.height;
+	cache->font_data = font.data;
+	(void)ST7789_CopyText(cache->text, text, ST7789_TEXT_MAX - 1U);
+}
+
+/** Return an updateable queued job for the same field, excluding an active strip. */
+static St7789Job_t *ST7789_FindPendingTextJob(uint16_t x,
+												 uint16_t y,
+												 FontDef font)
+{
+	uint8_t offset;
+
+	for (offset = 0U; offset < g_st7789_async.count; offset++) {
+		const uint8_t index =
+			(uint8_t)((g_st7789_async.head + offset) % ST7789_ASYNC_QUEUE_N);
+		St7789Job_t *job = &g_st7789_async.jobs[index];
+
+		if ((job->type != ST7789_JOB_TEXT) ||
+			(ST7789_TextKeyMatches(x,
+								 y,
+								 font.width,
+								 font.height,
+								 font.data,
+								 job->cursor_x,
+								 job->cursor_y,
+								 job->font_width,
+								 job->font_height,
+								 job->font_data) == 0U)) {
+			continue;
+		}
+		if ((offset == 0U) &&
+			((g_st7789_async.dma_active != 0U) ||
+			 (g_st7789_async.dma_done != 0U) ||
+			 (job->progress != 0U))) {
+			continue;
+		}
+		return job;
+	}
+	return NULL;
+}
+
+/** Populate a text job from a normalized single-line request. */
+static void ST7789_ConfigureTextJob(St7789Job_t *job,
+									 uint16_t x,
+									 uint16_t y,
+									 uint16_t width,
+									 const char *text,
+									 uint8_t text_length,
+									 FontDef font,
+									 uint16_t color,
+									 uint16_t bgcolor)
+{
+	memset(job, 0, sizeof(*job));
+	job->type = ST7789_JOB_TEXT;
+	job->cursor_x = x;
+	job->cursor_y = y;
+	job->width = width;
+	job->color = color;
+	job->bgcolor = bgcolor;
+	job->font_width = font.width;
+	job->font_height = font.height;
+	job->font_data = font.data;
+	job->text_length = text_length;
+	memcpy(job->text, text, (size_t)text_length + 1U);
+}
+
+/** Render a full-width strip of one text field into the DMA payload. */
+static uint16_t ST7789_PrepareTextRows(const St7789Job_t *job, uint16_t rows)
+{
+	uint16_t row;
+	uint16_t data_index = 0U;
+
+	if ((job == NULL) || (rows == 0U) ||
+		(((size_t)job->width * (size_t)rows * 2U) > sizeof(disp_buf))) {
+		return 0U;
+	}
+
+	for (row = 0U; row < rows; row++) {
+		const uint16_t font_row = (uint16_t)(job->progress + row);
+		uint16_t column;
+		uint8_t character_index = 0U;
+		uint8_t glyph_column = 0U;
+
+		for (column = 0U; column < job->width; column++) {
+			uint16_t pixel = job->bgcolor;
+
+			if (character_index < job->text_length) {
+				char character = job->text[character_index];
+				uint32_t bits;
+
+				if ((character < 32) || (character > 126)) {
+					character = '?';
+				}
+				bits = job->font_data[(uint32_t)(character - 32) *
+									  job->font_height + font_row];
+				if (((bits << glyph_column) & 0x8000U) != 0U) {
+					pixel = job->color;
+				}
+			}
+
+			disp_buf[data_index++] = (uint8_t)(pixel >> 8);
+			disp_buf[data_index++] = (uint8_t)(pixel & 0xFFU);
+			glyph_column++;
+			if (glyph_column >= job->font_width) {
+				glyph_column = 0U;
+				character_index++;
+			}
+		}
+	}
+	return data_index;
+}
+
+HAL_StatusTypeDef ST7789_QueueFillColor(uint16_t color)
+{
+	St7789Job_t *job;
+	uint8_t slot;
+
+	if (g_st7789_async.count >= ST7789_ASYNC_QUEUE_N) {
+		return HAL_BUSY;
+	}
+
+	slot = (uint8_t)((g_st7789_async.head + g_st7789_async.count) % ST7789_ASYNC_QUEUE_N);
+	job = &g_st7789_async.jobs[slot];
+	memset(job, 0, sizeof(*job));
+	job->type = ST7789_JOB_FILL;
+	job->color = color;
+	g_st7789_async.count++;
+	ST7789_InvalidateTextCache();
+	return HAL_OK;
+}
+
+HAL_StatusTypeDef ST7789_QueueString(uint16_t x,
+									uint16_t y,
+									const char *str,
+									FontDef font,
+									uint16_t color,
+									uint16_t bgcolor)
+{
+	size_t character_count;
+	uint16_t available_width;
+	uint16_t width;
+
+	if ((str == NULL) || (font.data == NULL) || (font.width == 0U) || (font.height == 0U) ||
+		(x >= ST7789_WIDTH) || (y >= ST7789_HEIGHT)) {
+		return HAL_ERROR;
+	}
+
+	available_width = (uint16_t)(ST7789_WIDTH - x);
+	character_count = strlen(str);
+	if (character_count > (size_t)(available_width / font.width)) {
+		character_count = available_width / font.width;
+	}
+	if (character_count >= ST7789_TEXT_MAX) {
+		character_count = ST7789_TEXT_MAX - 1U;
+	}
+	if (character_count == 0U) {
+		return HAL_OK;
+	}
+	width = (uint16_t)(character_count * font.width);
+	return ST7789_QueueTextArea(x, y, width, str, font, color, bgcolor);
+}
+
+HAL_StatusTypeDef ST7789_QueueTextArea(uint16_t x,
+									  uint16_t y,
+									  uint16_t width,
+									  const char *str,
+									  FontDef font,
+									  uint16_t color,
+									  uint16_t bgcolor)
+{
+	char normalized_text[ST7789_TEXT_MAX];
+	uint8_t text_length;
+	uint16_t max_chars;
+	St7789TextCache_t *cache;
+	St7789Job_t *job;
+	uint8_t slot;
+
+	if ((str == NULL) || (font.data == NULL) ||
+		(font.width == 0U) || (font.height == 0U) ||
+		(width == 0U) || (x >= ST7789_WIDTH) || (y >= ST7789_HEIGHT) ||
+		((uint32_t)y + font.height > ST7789_HEIGHT)) {
+		return HAL_ERROR;
+	}
+	if ((uint32_t)x + width > ST7789_WIDTH) {
+		width = (uint16_t)(ST7789_WIDTH - x);
+	}
+
+	max_chars = (uint16_t)(width / font.width);
+	text_length = ST7789_CopyText(normalized_text, str, max_chars);
+	cache = ST7789_FindTextCache(x, y, font);
+	if ((cache != NULL) &&
+		(cache->width == width) &&
+		(cache->color == color) &&
+		(cache->bgcolor == bgcolor) &&
+		(strcmp(cache->text, normalized_text) == 0)) {
+		return HAL_OK;
+	}
+
+	job = ST7789_FindPendingTextJob(x, y, font);
+	if (job == NULL) {
+		if (g_st7789_async.count >= ST7789_ASYNC_QUEUE_N) {
+			return HAL_BUSY;
+		}
+		slot = (uint8_t)((g_st7789_async.head + g_st7789_async.count) %
+						 ST7789_ASYNC_QUEUE_N);
+		job = &g_st7789_async.jobs[slot];
+		g_st7789_async.count++;
+	}
+
+	ST7789_ConfigureTextJob(job,
+							x,
+							y,
+							width,
+							normalized_text,
+							text_length,
+							font,
+							color,
+							bgcolor);
+	ST7789_UpdateTextCache(x,
+						 y,
+						 width,
+						 normalized_text,
+						 font,
+						 color,
+						 bgcolor);
+	return HAL_OK;
+}
+
+void ST7789_Process(void)
+{
+	if (g_st7789_async.dma_active != 0U) {
+		return;
+	}
+	if (g_st7789_async.dma_error != 0U) {
+		g_st7789_async.dma_error = 0U;
+		g_st7789_async.error_count++;
+		ST7789_InvalidateTextCache();
+		ST7789_PopJob();
+	}
+	if (g_st7789_async.dma_done != 0U) {
+		g_st7789_async.dma_done = 0U;
+	}
+
+	while (g_st7789_async.count != 0U) {
+		St7789Job_t *job = &g_st7789_async.jobs[g_st7789_async.head];
+
+		if (job->type == ST7789_JOB_FILL) {
+			uint16_t rows;
+			uint16_t bytes;
+			uint16_t index;
+
+			if (job->progress >= ST7789_HEIGHT) {
+				ST7789_PopJob();
+				continue;
+			}
+			rows = (uint16_t)(ST7789_HEIGHT - job->progress);
+			if (rows > ST7789_DMA_ROWS) {
+				rows = ST7789_DMA_ROWS;
+			}
+			bytes = (uint16_t)(ST7789_WIDTH * rows * 2U);
+			for (index = 0U; index < bytes; index += 2U) {
+				disp_buf[index] = (uint8_t)(job->color >> 8);
+				disp_buf[index + 1U] = (uint8_t)(job->color & 0xFFU);
+			}
+			ST7789_SetAddressWindow(0U,
+									job->progress,
+									ST7789_WIDTH - 1U,
+									(uint16_t)(job->progress + rows - 1U));
+			if (ST7789_StartDma(disp_buf, bytes) != HAL_OK) {
+				g_st7789_async.error_count++;
+				ST7789_InvalidateTextCache();
+				ST7789_PopJob();
+				continue;
+			}
+			job->progress = (uint16_t)(job->progress + rows);
+			return;
+		}
+
+		if (job->type == ST7789_JOB_TEXT) {
+			uint16_t rows;
+			uint16_t bytes;
+
+			if (job->progress >= job->font_height) {
+				ST7789_PopJob();
+				continue;
+			}
+			rows = (uint16_t)(job->font_height - job->progress);
+			if (rows > ST7789_DMA_ROWS) {
+				rows = ST7789_DMA_ROWS;
+			}
+			bytes = ST7789_PrepareTextRows(job, rows);
+			if (bytes == 0U) {
+				g_st7789_async.error_count++;
+				ST7789_InvalidateTextCache();
+				ST7789_PopJob();
+				continue;
+			}
+			ST7789_SetAddressWindow(job->cursor_x,
+									(uint16_t)(job->cursor_y + job->progress),
+									(uint16_t)(job->cursor_x + job->width - 1U),
+									(uint16_t)(job->cursor_y + job->progress + rows - 1U));
+			if (ST7789_StartDma(disp_buf, bytes) != HAL_OK) {
+				g_st7789_async.error_count++;
+				ST7789_InvalidateTextCache();
+				ST7789_PopJob();
+				continue;
+			}
+			job->progress = (uint16_t)(job->progress + rows);
+			return;
+		}
+
+		g_st7789_async.error_count++;
+		ST7789_InvalidateTextCache();
+		ST7789_PopJob();
+	}
+}
+
+uint8_t ST7789_IsBusy(void)
+{
+	return ((g_st7789_async.count != 0U) ||
+			(g_st7789_async.dma_active != 0U) ||
+			(g_st7789_async.dma_done != 0U)) ? 1U : 0U;
+}
+
+HAL_StatusTypeDef ST7789_Flush(uint32_t timeout_ms)
+{
+	const uint32_t started_at = HAL_GetTick();
+
+	while (ST7789_IsBusy() != 0U) {
+		ST7789_Process();
+		if ((uint32_t)(HAL_GetTick() - started_at) >= timeout_ms) {
+			return HAL_TIMEOUT;
+		}
+	}
+	return HAL_OK;
+}
+
+void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *hspi)
+{
+	if ((hspi == &ST7789_SPI_PORT) && (g_st7789_async.dma_active != 0U)) {
+		ST7789_UnSelect();
+		g_st7789_async.dma_active = 0U;
+		g_st7789_async.dma_done = 1U;
+	}
+}
+
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
+{
+	if ((hspi == &ST7789_SPI_PORT) && (g_st7789_async.dma_active != 0U)) {
+		ST7789_UnSelect();
+		g_st7789_async.dma_active = 0U;
+		g_st7789_async.dma_error = 1U;
+	}
+}
+#endif
+
 /**
  * @brief Initialize ST7789 controller
  * @param none
@@ -135,6 +681,7 @@ void ST7789_Init(void)
 {
 	#ifdef USE_DMA
 		memset(disp_buf, 0, sizeof(disp_buf));
+		memset(&g_st7789_async, 0, sizeof(g_st7789_async));
 	#endif
 	HAL_Delay(10);
     ST7789_RST_Clr();
@@ -181,7 +728,7 @@ void ST7789_Init(void)
 	{
 		uint8_t data[] = {0xD0, 0x04, 0x0C, 0x11, 0x13, 0x2C, 0x3F, 0x44, 0x51, 0x2F, 0x1F, 0x1F, 0x20, 0x23};
 		ST7789_WriteData(data, sizeof(data));
-	}
+    }
     ST7789_WriteCommand (ST7789_INVON);		//	Inversion ON
 	ST7789_WriteCommand (ST7789_SLPOUT);	//	Out of sleep mode
   	ST7789_WriteCommand (ST7789_NORON);		//	Normal Display on
@@ -198,22 +745,31 @@ void ST7789_Init(void)
  */
 void ST7789_Fill_Color(uint16_t color)
 {
-	uint16_t i;
 	ST7789_SetAddressWindow(0, 0, ST7789_WIDTH - 1, ST7789_HEIGHT - 1);
 	ST7789_Select();
 
 	#ifdef USE_DMA
+		uint16_t row;
 		uint8_t color_hi = color >> 8;
 		uint8_t color_lo = color & 0xFF;
-		for (i = 0; i < ST7789_HEIGHT / HOR_LEN; i++)
+		for (row = 0U; row < ST7789_HEIGHT; row += ST7789_DMA_ROWS)
 		{
-			for (uint16_t j = 0; j < sizeof(disp_buf); j += 2) {
+			uint16_t rows = (uint16_t)(ST7789_HEIGHT - row);
+			uint16_t bytes;
+			uint16_t j;
+
+			if (rows > ST7789_DMA_ROWS) {
+				rows = ST7789_DMA_ROWS;
+			}
+			bytes = (uint16_t)(ST7789_WIDTH * rows * 2U);
+			for (j = 0U; j < bytes; j += 2U) {
 				disp_buf[j] = color_hi;
 				disp_buf[j + 1] = color_lo;
 			}
-			ST7789_WriteData(disp_buf, sizeof(disp_buf));
+			ST7789_WriteData(disp_buf, bytes);
 		}
 	#else
+		uint16_t i;
 		uint16_t j;
 		for (i = 0; i < ST7789_WIDTH; i++)
 				for (j = 0; j < ST7789_HEIGHT; j++) {
@@ -448,9 +1004,35 @@ void ST7789_InvertColors(uint8_t invert)
 void ST7789_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_t color, uint16_t bgcolor)
 {
 	uint32_t i, b, j;
+	#ifdef USE_DMA
+	if (((size_t)font.width * (size_t)font.height * 2U) > sizeof(disp_buf)) {
+		/* Reject a future oversized font instead of overflowing the shared
+		 * glyph transfer buffer.
+		 */
+		return;
+	}
+	#endif
 	ST7789_Select();
 	ST7789_SetAddressWindow(x, y, x + font.width - 1, y + font.height - 1);
 
+	#ifdef USE_DMA
+	{
+		size_t data_index = 0U;
+
+		/* One DMA transaction per glyph avoids blocking the application on a
+		 * separate HAL SPI call for every two-byte pixel.
+		 */
+		for (i = 0; i < font.height; i++) {
+			b = font.data[(ch - 32) * font.height + i];
+			for (j = 0; j < font.width; j++) {
+				const uint16_t pixel = ((b << j) & 0x8000) ? color : bgcolor;
+				disp_buf[data_index++] = (uint8_t)(pixel >> 8);
+				disp_buf[data_index++] = (uint8_t)(pixel & 0xFFU);
+			}
+		}
+		ST7789_WriteData(disp_buf, data_index);
+	}
+	#else
 	for (i = 0; i < font.height; i++) {
 		b = font.data[(ch - 32) * font.height + i];
 		for (j = 0; j < font.width; j++) {
@@ -464,6 +1046,7 @@ void ST7789_WriteChar(uint16_t x, uint16_t y, char ch, FontDef font, uint16_t co
 			}
 		}
 	}
+	#endif
 	ST7789_UnSelect();
 }
 
